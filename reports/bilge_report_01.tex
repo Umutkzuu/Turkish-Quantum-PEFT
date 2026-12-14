@@ -1,0 +1,163 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[turkish]{babel}
+\shorthandoff{=:!}
+\usepackage{mathptmx}
+\usepackage{booktabs,array,multirow}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\tablename}{Tablo}
+\newcommand{\cut}{\textcolor{black}{\,|\,}}
+\usepackage{xcolor}
+
+\begin{document}
+\title{Bilge-9B-Base Üzerine İlk İnceleme:\\ Mimari, Tokenizer--Morfoloji Uyumu ve 4-bit Çalıştırma}
+\author{\IEEEauthorblockN{Umut Kuzu}
+\IEEEauthorblockA{
+Turkish-Quantum-PEFT (Bilge-Q) Teknik Rapor 01 --- 14 Aralık 2026}}
+\maketitle
+
+\begin{abstract}
+TÜBİTAK BİLGEM'in 11~Aralık~2026'da yayımladığı Türkçe öncelikli Bilge-9B-Base modeli üzerinde, kuantum parametre-verimli ince ayar araştırmasının ilk adımı olarak bir başlangıç incelemesi yapılmıştır. Model, tek bir NVIDIA T4 GPU üzerinde 4-bit NF4 nicemleme ile 5{,}85~GB bellek kaplayarak çalıştırılmıştır. Modelin Qwen3 mimarisini kullandığı, 36 katman ve yaklaşık 9{,}03 milyar parametreye sahip olduğu doğrulanmıştır. Tokenizer, 16 eklemeli kelimelik elle etiketlenmiş bir kümede morfem sınırlarında yüksek kesinlik (0{,}85) fakat düşük duyarlılık (0{,}32) göstermiştir: kestiği yerler çoğunlukla doğrudur, ancak ek zincirlerini tek token içinde birleştirmektedir. Dokuz minimal çiftlik ön testte model dokuzunda da dilbilgisel cümleyi tercih etmiştir. Bulgular, morfoloji duyarlı adaptör tasarımının morfolojik bilgiyi tokenizer'dan değil harici bir çözümleyiciden alması gerektiğine işaret etmektedir.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bilge, Türkçe büyük dil modeli, tokenizer, morfoloji, 4-bit nicemleme, kuantum makine öğrenmesi
+\end{IEEEkeywords}
+
+\section{Giriş}
+Bilge model ailesi, Türkçe için sıfırdan eğitilmiş açık büyük dil modellerinden oluşmaktadır~\cite{bilge,bilgehf}. Bu çalışmanın ait olduğu proje, Bilge-9B-Base'e eklenen parametrik kuantum devre (PQC) adaptörlerinin, eşit parametre bütçesindeki klasik adaptörlere kıyasla Türkçenin eklemeli morfolojisini öğrenmede fark yaratıp yaratmadığını test etmeyi amaçlamaktadır. Bu rapor, adaptör deneylerinden önce modelin bağımsız bir ilk karakterizasyonunu sunar: (i)~mimari ve bellek gereksinimi, (ii)~tokenizer'ın Türkçe morfem sınırlarıyla uyumu, (iii)~üretim davranışı ve (iv)~küçük bir minimal çift testi.
+
+\section{Deney Düzeni}
+\textbf{Donanım ve yazılım.} Google Colab, NVIDIA Tesla T4 (14{,}6~GB), Python~3.13, PyTorch~2.14.1, Transformers~5.27.1, bitsandbytes~0.51.0. Model revizyonu: \texttt{80a1afc}.
+
+\textbf{Nicemleme.} Ağırlıklar NF4 biçiminde, çift nicemleme ile 4-bit yüklenmiştir~\cite{qlora}; hesaplama veri tipi bfloat16'dır.
+
+\textbf{Morfem sınırı uyumu.} 16 eklemeli kelime için kök-ek ayrımları elle işaretlenmiştir (toplam 68 iç sınır). Her kelime başında boşlukla token'lara bölünmüş; token sınırları altın standart sınırlarla karşılaştırılarak kesinlik ($P$), duyarlılık ($R$) ve $F_1$ hesaplanmıştır.
+
+\textbf{Fertility.} Beş cümlelik, 55 kelimelik bir Türkçe metinde kelime başına düşen token sayısı.
+
+\textbf{Minimal çiftler.} Her çiftte dilbilgisel ($s^+$) ve dilbilgisi dışı ($s^-$) cümlenin toplam log-olasılığı $\log p(s)=\sum_t \log p(x_t\mid x_{<t})$ hesaplanmış; $\log p(s^+)>\log p(s^-)$ ise doğru sayılmıştır.
+
+\section{Bulgular}
+\subsection{Mimari}
+Model yapılandırması \texttt{Qwen3ForCausalLM} sınıfını bildirmektedir (Tablo~\ref{tab:arch}). Yani Bilge, sıfırdan eğitilmiş olmakla birlikte açık bir Transformer mimarisini kullanmaktadır; bu, mevcut ince ayar araçlarıyla doğrudan uyumluluk sağlar.
+
+Yapılandırmadan hesaplanan parametre sayısı 9{,}03~milyardır: gömme ve çıkış katmanları (bağlı değil) $2\times144{,}000\times4096\approx1{,}18$~milyar, her blok $\approx218{,}1$~milyon. bitsandbytes'ın raporladığı 5{,}11~milyar değeri bir ölçüm hatası değildir: 4-bit katmanlarda iki ağırlık tek bayta paketlendiği için eleman sayısı yarıya iner ($7{,}85/2+1{,}18\approx5{,}11$).
+
+\begin{table}[t]
+\centering
+\caption{Bilge-9B-Base mimarisi}
+\label{tab:arch}
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Özellik & Değer \\
+\midrule
+Mimari sınıfı & Qwen3ForCausalLM \\
+Katman sayısı & 36 \\
+Gizli boyut / ara boyut & 4096 / 14\,336 \\
+Dikkat başlıkları (Q / KV) & 32 / 8 (GQA), başlık boyutu 128 \\
+Sözlük boyutu & 144\,000 \\
+Azami bağlam & 40\,960 \\
+Gömme bağlama & Yok (ayrı çıkış katmanı) \\
+Parametre (hesaplanan) & $\approx$ 9{,}03 milyar \\
+\midrule
+4-bit bellek (footprint / tepe) & 5{,}85 GB / 6{,}07 GB \\
+Yükleme süresi (18{,}1 GB indirme dahil) & 266{,}5 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[t]
+\centering
+\caption{Tokenizer bölümlemesi ve elle işaretlenmiş morfem sınırları (16 kelime)}
+\label{tab:seg}
+\footnotesize
+\begin{tabular}{@{}p{0.40\textwidth}p{0.36\textwidth}cc@{}}
+\toprule
+Morfem ayrımı (altın standart) & Bilge tokenizer & Token & Doğru sınır \\
+\midrule
+ev\,$|$\,ler\,$|$\,iniz\,$|$\,den & ev\,$|$\,lerinizden & 2 & 1/3 \\
+okul\,$|$\,lar\,$|$\,da & okullarda & 1 & 0/2 \\
+ağaç\,$|$\,lar\,$|$\,ın & ağaçların & 1 & 0/2 \\
+sev\,$|$\,dik\,$|$\,ler\,$|$\,im & sevdik\,$|$\,lerim & 2 & 1/3 \\
+arkadaş\,$|$\,lar\,$|$\,ım\,$|$\,la & arkadaşlarımla & 1 & 0/3 \\
+düşün\,$|$\,ce\,$|$\,ler\,$|$\,imiz\,$|$\,i & düşünceler\,$|$\,imizi & 2 & 1/4 \\
+göz\,$|$\,lük\,$|$\,çü\,$|$\,ler\,$|$\,de & gözlük\,$|$\,çü\,$|$\,lerde & 3 & 2/4 \\
+unut\,$|$\,ul\,$|$\,ma\,$|$\,yacak & unutul\,$|$\,mayacak & 2 & 1/3 \\
+kitap\,$|$\,lar\,$|$\,ımız\,$|$\,da\,$|$\,ki\,$|$\,ler & kitap\,$|$\,larımız\,$|$\,dakiler & 3 & 2/5 \\
+üniversite\,$|$\,ler\,$|$\,imiz\,$|$\,de & üniversiteler\,$|$\,imizde & 2 & 1/3 \\
+bilgisayar\,$|$\,lar\,$|$\,ımız\,$|$\,dan & bilgisayar\,$|$\,larımızdan & 2 & 1/3 \\
+yap\,$|$\,abil\,$|$\,ecek\,$|$\,ler\,$|$\,imiz\,$|$\,den & yapabilecek\,$|$\,lerimizden & 2 & 1/5 \\
+gel\,$|$\,e\,$|$\,me\,$|$\,yecek\,$|$\,miş\,$|$\,siniz & gel\,$|$\,emeyecek\,$|$\,miş\,$|$\,siniz & 4 & 3/5 \\
+çalış\,$|$\,tır\,$|$\,ıl\,$|$\,ma\,$|$\,malı\,$|$\,ydı & çalıştırıl\,$|$\,mam\,$|$\,alıydı & 3 & 1/5 \\
+Türk\,$|$\,leş\,$|$\,tir\,$|$\,e\,$|$\,me\,$|$\,dik\,$|$\,ler\,$|$\,imiz & Türk\,$|$\,leştir\,$|$\,emedik\,$|$\,lerimiz & 4 & 3/7 \\
+Çekoslovakya\,$|$\,lı\,$|$\,laş\,$|$\,tır\,$|$\,a\,$|$\,ma\,$|$\,dık\,$|$\,lar\,$|$\,ımız\,$|$\,dan\,$|$\,mış\,$|$\,sınız & Çekoslov\,$|$\,ak\,$|$\,yal\,$|$\,ılaştır\,$|$\,amadık\,$|$\,larımızdan\,$|$\,mış\,$|$\,sınız & 8 & 4/11 \\
+\midrule
+\multicolumn{4}{@{}l}{Toplam: 26 kesim, 68 altın sınır, 22 eşleşme \quad $P=0{,}85$ \quad $R=0{,}32$ \quad $F_1=0{,}47$} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Minimal çift ön testi (toplam log-olasılık, nat)}
+\label{tab:mp}
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Olgu: dilbilgisel / dışı & $\log p(s^+)$ & $\log p(s^-)$ & Fark \\
+\midrule
+Kişi: gittim / gittin & $-29{,}41$ & $-35{,}37$ & 5{,}96 \\
+Kişi: gidecekler / gideceğim & $-32{,}70$ & $-36{,}30$ & 3{,}60 \\
+Kişi: oynuyor / oynuyorum & $-28{,}00$ & $-35{,}74$ & 7{,}74 \\
+Hâl: masaya / masada & $-27{,}61$ & $-34{,}81$ & 7{,}20 \\
+Hâl: öğrencilere / öğrencileri & $-28{,}30$ & $-39{,}80$ & 11{,}50 \\
+Zaman: Dün / Yarın \ldots gittik & $-26{,}16$ & $-31{,}02$ & 4{,}86 \\
+Ünlü uyumu: Arabalarımız / -lerimiz & $-31{,}44$ & $-45{,}57$ & 14{,}13 \\
+Ünlü uyumu: Evlerde / Evlarda & $-30{,}88$ & $-33{,}78$ & 2{,}90 \\
+Soru eki: gittin mi / mı & $-28{,}06$ & $-37{,}97$ & 9{,}91 \\
+\midrule
+Doğruluk & \multicolumn{3}{r}{9/9} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tokenizer ve Türkçe morfoloji}
+Fertility 1{,}38 token/kelime olarak ölçülmüştür; bu, 144\,000'lik sözlüğün Türkçe için verimli olduğunu gösterir. Morfem sınırı uyumu ise $P=0{,}85$, $R=0{,}32$, $F_1=0{,}47$'dir (Tablo~\ref{tab:seg}).
+
+Bu iki sayı birlikte okunduğunda tokenizer'ın \emph{tutucu} bir bölücü olduğu görülür. 26 kesimin 22'si gerçek bir morfem sınırına denk gelmektedir; ancak 68 sınırın yalnızca 22'si kesilmektedir. Sık kullanılan çekimli biçimler (\textit{okullarda}, \textit{ağaçların}, \textit{arkadaşlarımla}) tek token olarak saklanmakta, ek zincirleri ise genellikle bütün hâlinde tek token'a toplanmaktadır (\textit{ev\,|\,lerinizden}, \textit{bilgisayar\,|\,larımızdan}). Hatalı dört kesimin biri bir ekin ortasında (\textit{çalıştırıl\,|\,mam\,|\,alıydı}), üçü ise yabancı kökenli kökün parçalanmasındadır (\textit{Çekoslov\,|\,ak\,|\,yal\ldots}).
+
+
+\subsection{Bellek ve hız}
+4-bit model 5{,}85~GB yer kaplamış, tepe GPU belleği 6{,}07~GB'ta kalmıştır. Bu, T4'ün 14{,}6~GB belleğinde adaptör eğitimi için yaklaşık 8~GB pay bırakır. Açgözlü üretim hızı 3{,}3--9{,}5~token/s arasındadır; ilk ölçüm ısınma etkisi içerir. T4 bfloat16'yı donanımda desteklemediği için hesaplama öykünmeyle yapılmış olabilir; float16 ile tekrar ölçülmelidir.
+
+\subsection{Üretim davranışı}
+Üç komutta da model akıcı ve dilbilgisel Türkçe üretmiştir. Ancak ilk çıktıda bir iç tutarsızlık vardır: Kızılırmak için ``Türkiye'nin en uzun nehri'' komutunu tamamlarken aynı cümlede ``ülkenin ikinci büyük nehri'' ifadesini kullanmıştır. Üçüncü çıktıda Markdown başlıkları üretmesi, eğitim verisinde web içeriğinin ağırlığına işaret eder. Bunlar temel (base) model için beklenen davranışlardır.
+
+\subsection{Minimal çiftler}
+Model dokuz çiftin dokuzunda da dilbilgisel cümleye daha yüksek olasılık vermiştir (Tablo~\ref{tab:mp}). Fark 2{,}9 ile 14{,}1~nat arasındadır; en geniş fark ünlü uyumu ihlalinde (\textit{Arabalerimiz}), en dar fark ise \textit{Evlarda} örneğindedir. Test kümesi küçük ve elle üretilmiş olduğundan tavan etkisi göstermektedir; bu sonuç bir ön doğrulama olarak değerlendirilmeli, TurBLiMP~\cite{turblimp} ile genişletilmelidir.
+
+
+\section{Adaptör Tasarımına Etkileri}
+\textbf{Hedef katmanlar.} Her blokta \texttt{q\_proj} ($4096\!\to\!4096$) ve \texttt{v\_proj} ($4096\!\to\!1024$, GQA nedeniyle) bulunmaktadır. $r=8$ (8 kübit) için adaptör projeksiyonları modül başına sırasıyla 65\,536 ve 40\,960 parametre tutar. 36 katmanın tamamında \texttt{q\_proj} ve \texttt{v\_proj} uyarlanırsa projeksiyonlar 3{,}83~milyon, PQC çekirdekleri ise $72\times96=6912$ parametre olur. Kuantum çekirdek toplam eğitilebilir parametrenin yalnızca \%0{,}18'idir. Bu nedenle karşılaştırmalar yalnızca çekirdeği değiştirerek (LoRA / eşit parametreli MLP / PQC / dolanıklıksız PQC) yapılmalı ve parametre tabloları projeksiyon ile çekirdeği ayrı raporlamalıdır~\cite{lora}.
+
+\textbf{Morfolojik girdi.} Tokenizer ek zincirlerini çoğunlukla tek token'da topladığı için morfem bilgisi token sınırlarından okunamaz; token'ların içine gömülüdür. Bu nedenle morfoloji duyarlı adaptör bu bilgiyi harici bir morfolojik çözümleyiciden almalıdır. Başar ve ark.'nın tokenizer--morfoloji uyumunun TurBLiMP performansıyla kabaca örtüştüğünü bildiren çalışması~\cite{basar26} bu ilişkiyi Bilge özelinde test etmeyi anlamlı kılmaktadır.
+
+\section{Sınırlılıklar}
+Morfem kümesi 16 kelimedir ve tek kişi tarafından etiketlenmiştir; bazı ayrımlar (ör. \textit{yap|abil} ile \textit{yap|a|bil}) tartışmaya açıktır. Minimal çift testi dokuz çiftten oluşur. Tüm ölçümler tek çalıştırmadır; hız değerleri ısınma ve bfloat16 öykünmesinden etkilenmiş olabilir.
+
+\section{Sonraki Adımlar}
+(1)~TurBLiMP'in 16 olgusunun tamamında sıfır atış değerlendirmesi; (2)~morfem sınırı uyumunun otomatik çözümleyici ile binlerce kelimeye genişletilmesi; (3)~float16 ile hız ölçümünün tekrarı; (4)~\texttt{q\_proj}/\texttt{v\_proj} adaptör enjeksiyonu ve kısa bir eğitim duman testi.
+
+\begin{thebibliography}{9}
+\bibitem{bilge} TÜBİTAK BİLGEM, ``Bilge model ailesi,'' 2026. [Çevrimiçi]. Erişim: \url{https://bilge.gov.tr}
+\bibitem{bilgehf} BILGEM-AI, ``Bilge-9B-base,'' Hugging Face, rev.\ 80a1afc, 2026. \url{https://huggingface.co/BILGEM-AI/Bilge-9B-base}
+\bibitem{qlora} T.~Dettmers, A.~Pagnoni, A.~Holtzman, L.~Zettlemoyer, ``QLoRA: Efficient finetuning of quantized LLMs,'' in \emph{Proc.\ NeurIPS}, 2023.
+\bibitem{lora} E.~J.~Hu \emph{et al.}, ``LoRA: Low-rank adaptation of large language models,'' in \emph{Proc.\ ICLR}, 2022.
+\bibitem{turblimp} E.~Başar, F.~Padovani, J.~Jumelet, A.~Bisazza, ``TurBLiMP: A Turkish benchmark of linguistic minimal pairs,'' in \emph{Proc.\ EMNLP}, 2025, pp.~16495--16510.
+\bibitem{basar26} E.~Başar, Y.~Matusevych, A.~van~Dooren, A.~Bisazza, \emph{Findings of the ACL: EMNLP 2026} (başlık doğrulanacak). \url{https://aclanthology.org/people/ezgi-basar}
+\end{thebibliography}
+\end{document}

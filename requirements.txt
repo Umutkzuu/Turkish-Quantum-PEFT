@@ -1,0 +1,11 @@
+# Colab (GPU) ortamı — torch Colab'de hazır gelir
+transformers>=4.46
+accelerate
+bitsandbytes
+huggingface_hub
+peft
+datasets
+pennylane            # yalnızca doğrulama / gerçek donanım kolu için
+# yerel testler
+numpy
+pytest
